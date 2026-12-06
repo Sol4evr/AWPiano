@@ -61,13 +61,16 @@ function longestRun(arr,minLen=80){
 }
 function pageCanvas(img){
   const maxW=1400,scale=Math.min(1,maxW/img.naturalWidth),w=Math.max(1,Math.round(img.naturalWidth*scale)),h=Math.max(1,Math.round(img.naturalHeight*scale));
-  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d',{willReadFrequently:true});x.drawImage(img,0,0,w,h);
-  const d=x.getImageData(0,0,w,h).data,rows=new Array(h).fill(false);
-  for(let y=0;y<h;y++){let light=0;for(let xx=0;xx<w;xx+=4){const i=(y*w+xx)*4,l=(d[i]+d[i+1]+d[i+2])/3;if(l>205)light++}rows[y]=light/Math.ceil(w/4)>.62}
-  const [y0,y1]=longestRun(rows,Math.max(120,Math.round(h*.18)));
-  const pad=Math.max(0,Math.round((y1-y0)*.01)),top=Math.max(0,y0-pad),bottom=Math.min(h-1,y1+pad);
-  const out=document.createElement('canvas');out.width=w;out.height=bottom-top+1;out.getContext('2d').drawImage(c,0,top,w,bottom-top+1,0,0,w,bottom-top+1);
-  return out;
+  const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d',{willReadFrequently:true}).drawImage(img,0,0,w,h);return c;
+}
+function isolatePage(cv,src){
+  const g=new cv.Mat(),light=new cv.Mat();cv.cvtColor(src,g,cv.COLOR_RGBA2GRAY);cv.threshold(g,light,205,255,cv.THRESH_BINARY);
+  const contours=new cv.MatVector(),hier=new cv.Mat();cv.findContours(light,contours,hier,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE);
+  let best=null,bestArea=0;for(let i=0;i<contours.size();i++){const cnt=contours.get(i),r=cv.boundingRect(cnt);cnt.delete();const area=r.width*r.height;if(area>bestArea&&area>src.cols*src.rows*.18){best=r;bestArea=area}}
+  contours.delete();hier.delete();g.delete();light.delete();
+  if(!best)return src.clone();
+  const pad=Math.max(2,Math.round(Math.min(best.width,best.height)*.004)),x=Math.max(0,best.x-pad),y=Math.max(0,best.y-pad),w=Math.min(src.cols-x,best.width+pad*2),h=Math.min(src.rows-y,best.height+pad*2);
+  const roi=src.roi(new cv.Rect(x,y,w,h)),out=roi.clone();roi.delete();return out;
 }
 function rowStrength(bin,w,h){
   const a=new Float32Array(h),data=bin.data;
@@ -77,23 +80,19 @@ function rowStrength(bin,w,h){
 }
 function findStaffs(strength,w,h){
   const candidates=[];
-  for(let d=5;d<=Math.min(24,Math.floor(h/30));d++){
+  for(let d=7;d<=Math.min(16,Math.floor(h/30));d++){
     for(let y=4;y<h-4*d-4;y++){
-      let score=0;
-      for(let k=0;k<5;k++){let m=0;for(let q=-2;q<=2;q++)m=Math.max(m,strength[y+k*d+q]||0);score+=m}
-      if(score>2.55)candidates.push({top:y,d,score});
+      const vals=[];for(let k=0;k<5;k++){let m=0;for(let q=-2;q<=2;q++)m=Math.max(m,strength[y+k*d+q]||0);vals.push(m)}
+      const score=vals.reduce((a,b)=>a+b,0);if(score>2.55&&vals.filter(v=>v>.22).length>=4)candidates.push({top:y,d,score});
     }
   }
   candidates.sort((a,b)=>b.score-a.score);
   const chosen=[];
   for(const c of candidates){
-    const center=c.top+2*c.d;
-    if(chosen.some(s=>Math.abs((s.top+2*s.d)-center)<Math.max(18,3.8*Math.min(s.d,c.d))))continue;
-    chosen.push(c);
-    if(chosen.length>=12)break;
+    const center=c.top+2*c.d;if(chosen.some(s=>Math.abs((s.top+2*s.d)-center)<Math.max(45,5*Math.min(s.d,c.d))))continue;
+    chosen.push(c);if(chosen.length>=10)break;
   }
-  chosen.sort((a,b)=>a.top-b.top);
-  return chosen;
+  chosen.sort((a,b)=>a.top-b.top);return chosen;
 }
 const LETTERS=['C','D','E','F','G','A','B'];
 function diatonicName(n){const oct=Math.floor(n/7),i=((n%7)+7)%7;return LETTERS[i]+oct}
@@ -108,20 +107,18 @@ function noteheads(cv,bin,staff,bass){
   const opened=new cv.Mat(),kw=Math.max(3,Math.round(staff.d*.52)),kh=Math.max(2,Math.round(staff.d*.32)),kernel=cv.getStructuringElement(cv.MORPH_ELLIPSE,new cv.Size(kw,kh));
   cv.morphologyEx(clean,opened,cv.MORPH_OPEN,kernel);
   const contours=new cv.MatVector(),hier=new cv.Mat();cv.findContours(opened,contours,hier,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE);
-  const found=[];
+  const raw=[];
   for(let i=0;i<contours.size();i++){
-    const cnt=contours.get(i),r=cv.boundingRect(cnt);cnt.delete();
-    const ww=r.width,hh=r.height,area=ww*hh;
-    if(ww<staff.d*.48||ww>staff.d*2.2||hh<staff.d*.28||hh>staff.d*1.55||area<staff.d*staff.d*.18)continue;
-    const cx=r.x+ww/2,cy=y0+r.y+hh/2;
-    if(cx<bin.cols*.09||cx>bin.cols*.97)continue;
-    found.push({x:cx,y:cy,note:pitchFor(cy,staff,bass),hand:bass?'L':'R'});
+    const cnt=contours.get(i),r=cv.boundingRect(cnt),ca=cv.contourArea(cnt);cnt.delete();
+    const ww=r.width,hh=r.height,area=Math.max(1,ww*hh),cx=r.x+ww/2,cy=y0+r.y+hh/2;
+    if(cx<bin.cols*.17||cx>bin.cols*.97||ww<staff.d*.75||ww>staff.d*2.4||hh<staff.d*.28||hh>staff.d*1.8)continue;
+    const fill=ca/area,shape=fill*2-Math.abs(ww/staff.d-1.45)*.35-Math.abs(hh/staff.d-.65)*.55;
+    raw.push({x:cx,y:cy,shape,note:pitchFor(cy,staff,bass),hand:bass?'L':'R'});
   }
   kernel.delete();opened.delete();clean.delete();roi.delete();contours.delete();hier.delete();
-  found.sort((a,b)=>a.x-b.x);
-  const out=[];
-  for(const n of found){if(out.some(o=>Math.hypot(o.x-n.x,o.y-n.y)<staff.d*.72))continue;out.push(n)}
-  return out;
+  raw.sort((a,b)=>a.x-b.x);const groups=[];
+  for(const n of raw){let g=groups[groups.length-1];if(!g||n.x-g.reduce((s,z)=>s+z.x,0)/g.length>staff.d*1.1){g=[];groups.push(g)}g.push(n)}
+  return groups.map(g=>g.sort((a,b)=>b.shape-a.shape)[0]).filter(n=>n.shape>.2);
 }
 function quantBeat(r){if(r<1.55)return .5;if(r<2.55)return 1;if(r<4)return 1.5;return 2}
 function buildEvents(staffs,allNotes,name){
@@ -138,7 +135,7 @@ async function recognise(file){
   setProgress('Loading on-device recognition engine… The first use can take a little longer.');
   const [img,cv]=await Promise.all([loadImage(file),loadOpenCV()]);
   setProgress('Detecting page and piano staves…');
-  const canvas=pageCanvas(img),src=cv.imread(canvas),gray=new cv.Mat(),bin=new cv.Mat();
+  const canvas=pageCanvas(img),src0=cv.imread(canvas),src=isolatePage(cv,src0),gray=new cv.Mat(),bin=new cv.Mat();src0.delete();
   cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);cv.threshold(gray,bin,185,255,cv.THRESH_BINARY_INV);
   const strength=rowStrength(bin,bin.cols,bin.rows),staffs=findStaffs(strength,bin.cols,bin.rows);
   if(staffs.length<2)throw new Error('I could not find a clear piano grand staff. Try a straighter, higher-contrast photo.');
