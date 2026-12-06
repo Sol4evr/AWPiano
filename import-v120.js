@@ -43,3 +43,48 @@ function parseMusicXML(text,name){
   const title=xmlText(doc,'work > work-title')||xmlText(doc,'movement-title')||name.replace(/\.[^.]+$/,'')||'Imported score';
   const tempoNode=doc.querySelector('sound[tempo]');const metro=doc.querySelector('direction-type metronome per-minute');const bpm=Number(tempoNode?.getAttribute('tempo')||metro?.textContent||82);if(Number.isFinite(bpm))importBpm=Math.max(55,Math.min(125,Math.round(bpm)));
   const raw=[];let absolute=0;
+  const parts=[...doc.querySelectorAll('score-partwise > part')];
+  const targetParts=parts.length?parts:[doc.documentElement];
+  targetParts.forEach((part,partIndex)=>{
+    let partTime=0,divisions=1;
+    [...part.querySelectorAll(':scope > measure')].forEach(measure=>{
+      const div=Number(xmlText(measure,'attributes divisions'));if(div>0)divisions=div;
+      let cursor=partTime,lastStart=partTime,maxEnd=partTime;
+      [...measure.children].forEach(node=>{
+        const tag=node.localName;
+        if(tag==='backup'){cursor-=Number(xmlText(node,'duration')||0)/divisions;return;}
+        if(tag==='forward'){cursor+=Number(xmlText(node,'duration')||0)/divisions;maxEnd=Math.max(maxEnd,cursor);return;}
+        if(tag!=='note')return;
+        const duration=Math.max(.125,Number(xmlText(node,'duration')||divisions)/divisions);
+        const chord=!!node.querySelector(':scope > chord');const start=chord?lastStart:cursor;if(!chord){lastStart=start;cursor+=duration;maxEnd=Math.max(maxEnd,cursor);}
+        if(node.querySelector(':scope > rest'))return;
+        const pitch=xmlPitch(node);if(!pitch)return;
+        const staff=Number(xmlText(node,'staff')||1);const hand=staff>=2?'L':'R';
+        raw.push({start,pitch,hand,finger:xmlFingering(node),duration,partIndex});
+      });
+      partTime=Math.max(partTime,maxEnd);
+    });
+    absolute=Math.max(absolute,partTime);
+  });
+  if(!raw.length)throw new Error('No pitched notes were found in this MusicXML score.');
+  return buildEvents(raw,title,'MusicXML');
+}
+
+function readVar(data,pos){let v=0,b;do{if(pos.i>=data.length)throw new Error('Unexpected end of MIDI file.');b=data[pos.i++];v=(v<<7)|(b&0x7f);}while(b&0x80);return v;}
+function parseMIDI(buffer,name){
+  const d=new Uint8Array(buffer),dv=new DataView(buffer);const str=(i,n)=>String.fromCharCode(...d.slice(i,i+n));if(str(0,4)!=='MThd')throw new Error('Not a valid MIDI file.');
+  const headerLen=dv.getUint32(4),format=dv.getUint16(8),tracks=dv.getUint16(10),division=dv.getUint16(12);if(division&0x8000)throw new Error('SMPTE-time MIDI files are not supported yet.');
+  let off=8+headerLen;const raw=[];let firstTempo=null;
+  for(let t=0;t<tracks;t++){
+    if(str(off,4)!=='MTrk')throw new Error('Invalid MIDI track data.');const len=dv.getUint32(off+4),end=off+8+len;let i=off+8,tick=0,status=0;const on=new Map();
+    while(i<end){const p={i};tick+=readVar(d,p);i=p.i;let b=d[i++];if(b<0x80){i--;b=status;}else status=b;
+      if(b===0xff){const type=d[i++],pp={i},l=readVar(d,pp);i=pp.i;if(type===0x51&&l===3&&!firstTempo){const us=(d[i]<<16)|(d[i+1]<<8)|d[i+2];firstTempo=Math.round(60000000/us);}i+=l;continue;}
+      if(b===0xf0||b===0xf7){const pp={i},l=readVar(d,pp);i=pp.i+l;continue;}
+      const cmd=b&0xf0,ch=b&0x0f;if(cmd===0x80||cmd===0x90){const note=d[i++],vel=d[i++],key=`${ch}:${note}`;if(cmd===0x90&&vel>0){on.set(key,{tick,note});}else{const st=on.get(key);if(st){raw.push({start:st.tick/division,pitch:noteFromMidi(st.note),hand:st.note<60?'L':'R',finger:null,duration:Math.max(.125,(tick-st.tick)/division)});on.delete(key);}}continue;}
+      const bytes=(cmd===0xc0||cmd===0xd0)?1:2;i+=bytes;
+    }off=end;
+  }
+  if(firstTempo)importBpm=Math.max(55,Math.min(125,firstTempo));if(!raw.length)throw new Error('No note events were found in this MIDI file.');
+  return buildEvents(raw,name.replace(/\.[^.]+$/,'')||'Imported MIDI',`MIDI format ${format}`);
+}
+
