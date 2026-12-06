@@ -44,28 +44,44 @@ const score={
   events,
   unsupported:0
 };
+const SELECT_VALUE='little-joke-v122';
+function loadLittleJoke(){
+  if(!window.AWPianoImport?.loadParsedSong){alert('AWPiano score player is still loading. Please try again.');return;}
+  window.AWPianoImport.loadParsedSong(score);
+  const tempo=$('#tempo'),label=$('#tempoLabel'); if(tempo){tempo.value='70'; if(label)label.textContent='70'; tempo.dispatchEvent(new Event('input',{bubbles:true}));}
+  setTimeout(()=>{
+    const imported=$('#songSelect')?.querySelector('option[value="imported-v120"]'); if(imported)imported.textContent='A Little Joke';
+    const card=document.querySelector('[data-imported-v120]');
+    if(card){card.innerHTML='<span class="song-icon">🎼</span><span><b>A Little Joke</b><small>16 measures • two hands • ♩ = 70</small></span><span class="level">Loaded</span>';}
+    const subtitle=$('#songSubtitle'); if(subtitle)subtitle.textContent='Kabalevsky Op. 39 No. 6 • ingested from your supplied score • two hands • ♩ = 70';
+    const feedback=$('#feedback'); if(feedback)feedback.textContent='A Little Joke is loaded — press Watch Song to hear it and see both hands, fingers and keys.';
+  },0);
+}
+function ensureDropdownOption(){
+  const sel=$('#songSelect'); if(!sel)return;
+  if(!sel.querySelector('option[value="'+SELECT_VALUE+'"]')){
+    const o=document.createElement('option');o.value=SELECT_VALUE;o.textContent='A Little Joke';sel.appendChild(o);
+  }
+}
 function addCard(){
-  const list=$('#songList'); if(!list||list.querySelector('[data-little-joke-v122]'))return;
+  const list=$('#songList'); if(!list||list.querySelector('[data-little-joke-v122]')){ensureDropdownOption();return;}
   const b=document.createElement('button');
   b.type='button'; b.className='song-item'; b.dataset.littleJokeV122='1';
   b.innerHTML='<span class="song-icon">🎼</span><span><b>A Little Joke</b><small>16 measures • ingested from your score image</small></span><span class="level">Two hands</span>';
-  b.addEventListener('click',()=>{
-    if(!window.AWPianoImport?.loadParsedSong){alert('AWPiano score player is still loading. Please try again.');return;}
-    window.AWPianoImport.loadParsedSong(score);
-    const tempo=$('#tempo'),label=$('#tempoLabel'); if(tempo){tempo.value='70'; if(label)label.textContent='70'; tempo.dispatchEvent(new Event('input',{bubbles:true}));}
-    setTimeout(()=>{
-      const card=document.querySelector('[data-imported-v120]');
-      if(card){
-        card.innerHTML='<span class="song-icon">🎼</span><span><b>A Little Joke</b><small>16 measures • two hands • ♩ = 70</small></span><span class="level">Loaded</span>';
-      }
-      const subtitle=$('#songSubtitle'); if(subtitle)subtitle.textContent='Kabalevsky Op. 39 No. 6 • ingested from your supplied score • two hands • ♩ = 70';
-      const feedback=$('#feedback'); if(feedback)feedback.textContent='A Little Joke is loaded — press Watch Song to hear it and see both hands, fingers and keys.';
-    },0);
-  });
-  list.appendChild(b);
+  b.addEventListener('click',loadLittleJoke);
+  list.appendChild(b);ensureDropdownOption();
 }
 const obs=new MutationObserver(addCard);
 const list=$('#songList'); if(list){obs.observe(list,{childList:true}); addCard();}
-window.addEventListener('load',addCard,{once:true});
+const sel=$('#songSelect');
+if(sel){
+  new MutationObserver(()=>queueMicrotask(ensureDropdownOption)).observe(sel,{childList:true});
+  document.addEventListener('change',e=>{
+    if(e.target!==sel||sel.value!==SELECT_VALUE)return;
+    e.preventDefault();e.stopImmediatePropagation();loadLittleJoke();
+  },true);
+  ensureDropdownOption();
+}
+window.addEventListener('load',()=>{addCard();ensureDropdownOption();},{once:true});
 window.AWPianoLittleJoke=score;
 })();
